@@ -1,1064 +1,175 @@
-(() => {
-  'use strict';
-
-  /* =========================================================
-     BRICKTONICA — состояние и взаимодействия
-     Звук: один короткий LEGO-щелчок через Tone.js.
-     Музыкальный движок и аудиоэкспорт на этом этапе не подключены.
-     ========================================================= */
-
-  const STORAGE_KEY = 'bricktonica-state-v3';
-
-  const PITCHES = ['C5', 'B4', 'A4', 'G4', 'F4', 'E4', 'D4', 'C4'];
-  const WAVE_NAMES = ['Синус', 'Треугольник', 'Пила', 'Прямоугольник'];
-  const WAVE_ICON_PATHS = [
-    'M2 16 C8 2 16 30 24 16 C32 2 40 30 48 16 C52 8 58 8 62 16',
-    'M2 28 L18 4 L34 28 L50 4 L62 24',
-    'M4 28 L16 5 L16 28 L28 5 L28 28 L40 5 L40 28 L52 5 L52 28 L62 8',
-    'M4 26 L4 6 L20 6 L20 26 L36 26 L36 6 L52 6 L52 26 L62 26'
-  ];
-  const FILTER_ANGLES = [220, 160, 90, 20, -40]; // единая модель для точек и указателя
-  const DRUM_PRESETS = [
-    [[1,0,0,0,1,0,0,0],[0,0,1,0,0,0,1,0],[0,1,0,1,0,1,0,1]],
-    [[1,0,1,0,1,0,1,0],[0,0,1,0,0,0,1,0],[1,1,1,1,1,1,1,1]],
-    [[1,0,0,1,0,0,1,0],[0,0,1,0,0,1,0,0],[1,0,1,0,1,1,0,1]]
-  ];
-
-  const clone = value => JSON.parse(JSON.stringify(value));
-  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-  const numberOr = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
-
-  function defaultState() {
-    return {
-      trackName: 'Сборка 1',
-      bpm: 120,
-      length: 16,
-      swing: 0,
-      editVoice: 0,
-      pattern: 0,
-      sketch: 0,
-      voices: [
-        {
-          enabled: true,
-          volume: 70,
-          wave: 0,
-          envelope: [20, 20, 20, 20],
-          filter: 2,
-          mod: false,
-          rate: 50,
-          depth: 50
-        },
-        {
-          enabled: true,
-          volume: 70,
-          wave: 1,
-          envelope: [20, 20, 20, 20],
-          filter: 2,
-          mod: false,
-          rate: 50,
-          depth: 50
-        }
-      ],
-      patterns: Array.from({ length: 2 }, () =>
-        Array.from({ length: 4 }, () =>
-          Array.from({ length: 8 }, () => Array(16).fill(false))
-        )
-      ),
-      drums: clone(DRUM_PRESETS[0]),
-      effects: [50, 50, 50, 50]
-    };
-  }
-
-  function sanitizeState(saved) {
-    const state = defaultState();
-    if (!saved || typeof saved !== 'object') return state;
-
-    state.trackName = typeof saved.trackName === 'string' && saved.trackName.trim()
-      ? saved.trackName.slice(0, 48)
-      : 'Сборка 1';
-
-    state.bpm = Math.round(clamp(numberOr(saved.bpm, 120), 40, 240));
-    state.length = Math.round(clamp(numberOr(saved.length, 16), 1, 16));
-    state.swing = Math.round(clamp(numberOr(saved.swing, 0), 0, 60));
-    state.editVoice = Math.round(clamp(numberOr(saved.editVoice, 0), 0, 1));
-    state.pattern = Math.round(clamp(numberOr(saved.pattern, 0), 0, 3));
-    state.sketch = Math.round(clamp(numberOr(saved.sketch, 0), 0, 2));
-
-    if (Array.isArray(saved.voices)) {
-      for (let i = 0; i < 2; i++) {
-        const savedVoice = saved.voices[i];
-        if (!savedVoice || typeof savedVoice !== 'object') continue;
-        const voice = state.voices[i];
-        voice.enabled = Boolean(savedVoice.enabled);
-        voice.volume = Math.round(clamp(numberOr(savedVoice.volume, 70), 0, 100));
-        voice.wave = Math.round(clamp(numberOr(savedVoice.wave, i), 0, 3));
-        voice.filter = Math.round(clamp(numberOr(savedVoice.filter, 2), 0, 4));
-        voice.mod = Boolean(savedVoice.mod);
-        voice.rate = Math.round(clamp(numberOr(savedVoice.rate, 50), 0, 100));
-        voice.depth = Math.round(clamp(numberOr(savedVoice.depth, 50), 0, 100));
-
-        if (Array.isArray(savedVoice.envelope)) {
-          for (let j = 0; j < 4; j++) {
-            voice.envelope[j] = Math.round(clamp(numberOr(savedVoice.envelope[j], 20), 0, 100));
-          }
-        }
-      }
-    }
-
-    if (Array.isArray(saved.patterns)) {
-      for (let voiceIndex = 0; voiceIndex < 2; voiceIndex++) {
-        const voicePatterns = saved.patterns[voiceIndex];
-        if (!Array.isArray(voicePatterns)) continue;
-
-        for (let patternIndex = 0; patternIndex < 4; patternIndex++) {
-          const rows = voicePatterns[patternIndex];
-          if (!Array.isArray(rows)) continue;
-
-          for (let row = 0; row < 8; row++) {
-            const cells = rows[row];
-            if (!Array.isArray(cells)) continue;
-            for (let column = 0; column < 16; column++) {
-              state.patterns[voiceIndex][patternIndex][row][column] = Boolean(cells[column]);
-            }
-          }
-        }
-      }
-    }
-
-    if (Array.isArray(saved.drums)) {
-      for (let row = 0; row < 3; row++) {
-        const cells = saved.drums[row];
-        if (!Array.isArray(cells)) continue;
-        for (let column = 0; column < 8; column++) {
-          state.drums[row][column] = Boolean(cells[column]);
-        }
-      }
-    }
-
-    if (Array.isArray(saved.effects)) {
-      for (let i = 0; i < 4; i++) {
-        state.effects[i] = Math.round(clamp(numberOr(saved.effects[i], 50), 0, 100));
-      }
-    }
-
-    return state;
-  }
-
-  function loadState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      return sanitizeState(raw ? JSON.parse(raw) : null);
-    } catch (_) {
-      return defaultState();
-    }
-  }
-
-  let state = loadState();
-  let playing = false;
-  let step = 0;
-  let timerId = null;
-  let saveTimer = null;
-  let lastPaintedButton = null;
-  let paintValue = null;
-  let lastFrameTime = 0;
-
-  const $ = selector => document.querySelector(selector);
-  const $$ = selector => Array.from(document.querySelectorAll(selector));
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-
-  function save() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch (_) {
-        /* Прототип продолжает работать, если localStorage недоступен. */
-      }
-    }, 120);
-  }
-
-  function feedback(text) {
-    $('#feedback').textContent = text;
-  }
-
-  function currentMatrix() {
-    return state.patterns[state.editVoice][state.pattern];
-  }
-
-  /* =========================================================
-     Универсальные ручки с клавиатурой, мышью и касанием
-     ========================================================= */
-
-  function knobHTML(label, value, options = {}) {
-    const min = options.min ?? 0;
-    const max = options.max ?? 100;
-    const unit = options.unit ?? '%';
-    const format = options.format ?? 'number';
-    const angle = format === 'filter'
-      ? FILTER_ANGLES[clamp(value, 0, 4)] - 90
-      : ((value - min) / (max - min)) * 270 - 135;
-    const text = format === 'filter' ? `${value + 1} / 5` : `${value}${unit}`;
-
-    return `
-      <div class="knob-wrap ${options.className ?? ''}">
-        <div
-          class="knob"
-          role="slider"
-          tabindex="0"
-          aria-label="${label}"
-          aria-valuemin="${min}"
-          aria-valuemax="${max}"
-          aria-valuenow="${value}"
-          aria-valuetext="${text}"
-          data-unit="${unit}"
-          data-format="${format}"
-          style="--angle:${angle}deg"
-        >
-          <span class="knob-pointer" aria-hidden="true"></span>
-        </div>
-        <span class="knob-value">${label}: ${text}</span>
-      </div>
-    `;
-  }
-
-  function setKnobElement(element, value, options = {}) {
-    const min = options.min ?? Number(element.getAttribute('aria-valuemin'));
-    const max = options.max ?? Number(element.getAttribute('aria-valuemax'));
-    const unit = options.unit ?? element.dataset.unit ?? '%';
-    const format = options.format ?? element.dataset.format ?? 'number';
-    value = clamp(Math.round(value), min, max);
-
-    const angle = format === 'filter'
-      ? FILTER_ANGLES[value] - 90
-      : ((value - min) / (max - min)) * 270 - 135;
-    const text = format === 'filter' ? `${value + 1} / 5` : `${value}${unit}`;
-    const label = element.getAttribute('aria-label');
-
-    element.setAttribute('aria-valuenow', String(value));
-    element.setAttribute('aria-valuetext', text);
-    element.style.setProperty('--angle', `${angle}deg`);
-    element.parentElement.querySelector('.knob-value').textContent = `${label}: ${text}`;
-    return value;
-  }
-
-  function bindKnob(element, onChange, options = {}) {
-    const min = options.min ?? Number(element.getAttribute('aria-valuemin'));
-    const max = options.max ?? Number(element.getAttribute('aria-valuemax'));
-    const stepSize = options.step ?? 1;
-
-    function update(nextValue) {
-      const value = setKnobElement(element, nextValue, options);
-      onChange(value);
-      save();
-    }
-
-    element.addEventListener('keydown', event => {
-      const current = Number(element.getAttribute('aria-valuenow'));
-      let next = null;
-
-      if (event.key === 'ArrowUp' || event.key === 'ArrowRight') next = current + stepSize;
-      else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') next = current - stepSize;
-      else if (event.key === 'Home') next = min;
-      else if (event.key === 'End') next = max;
-      else return;
-
-      event.preventDefault();
-      update(next);
-    });
-
-    element.addEventListener('pointerdown', event => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      element.focus();
-      element.setPointerCapture(event.pointerId);
-      element.classList.add('dragging');
-
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const startValue = Number(element.getAttribute('aria-valuenow'));
-
-      const move = moveEvent => {
-        const dx = moveEvent.clientX - startX;
-        const dy = startY - moveEvent.clientY;
-        const next = startValue + ((dx + dy) / 180) * (max - min);
-        update(next);
-      };
-
-      const end = () => {
-        element.classList.remove('dragging');
-        element.removeEventListener('pointermove', move);
-        element.removeEventListener('pointerup', end);
-        element.removeEventListener('pointercancel', end);
-      };
-
-      element.addEventListener('pointermove', move);
-      element.addEventListener('pointerup', end);
-      element.addEventListener('pointercancel', end);
-    });
-  }
-
-  /* =========================================================
-     Голоса
-     ========================================================= */
-
-  function renderVoices() {
-    $('#voices').innerHTML = state.voices.map((voice, voiceIndex) => {
-      const title = `Голос 0${voiceIndex + 1}`;
-      const dotButtons = FILTER_ANGLES.map((angle, filterIndex) => {
-        const radians = angle * Math.PI / 180;
-        const x = 50 + Math.cos(radians) * 43;
-        const y = 57 - Math.sin(radians) * 39;
-        return `
-          <button
-            type="button"
-            data-filter="${filterIndex}"
-            aria-label="Фильтр, положение ${filterIndex + 1} из 5"
-            aria-pressed="${voice.filter === filterIndex}"
-            style="--x:${x.toFixed(2)}%;--y:${y.toFixed(2)}%"
-          ></button>
-        `;
-      }).join('');
-
-      return `
-        <section class="plate voice" data-channel="${voiceIndex}" aria-labelledby="voice-title-${voiceIndex}">
-          <h2 class="tile voice-title" id="voice-title-${voiceIndex}">${title}</h2>
-
-          <label class="volume-panel" title="Громкость ${title}">
-            <span>Громкость</span>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              value="${voice.volume}"
-              aria-label="Громкость ${title}"
-              data-volume
-            >
-          </label>
-
-          <button
-            class="disc"
-            type="button"
-            data-disc
-            aria-label="${title}: включить или выключить"
-            aria-pressed="${voice.enabled}"
-            title="Включить / выключить голос"
-          >
-            <span class="disc-groove" aria-hidden="true"></span>
-            <span class="disc-number">0${voiceIndex + 1}</span>
-          </button>
-
-          <div class="wave-module">
-            <div class="wave-buttons" role="group" aria-label="Форма волны ${title}">
-              ${WAVE_NAMES.map((name, waveIndex) => `
-                <button
-                  type="button"
-                  data-wave="${waveIndex}"
-                  aria-label="${name}"
-                  aria-pressed="${voice.wave === waveIndex}"
-                  class="${voice.wave === waveIndex ? 'active' : ''}"
-                  title="${name}"
-                >
-                  <svg viewBox="0 0 64 32" aria-hidden="true">
-                    <path d="${WAVE_ICON_PATHS[waveIndex]}"></path>
-                  </svg>
-                </button>
-              `).join('')}
-            </div>
-
-            <div class="wave-display">
-              <svg viewBox="0 0 120 64" preserveAspectRatio="none" role="img" aria-label="Текущая форма волны: ${WAVE_NAMES[voice.wave]}">
-                <path d="M0 32 H120"></path>
-              </svg>
-            </div>
-          </div>
-
-          <div class="envelope-module">
-            <span class="tile envelope-title">Огибающая</span>
-            ${['Атака', 'Спад', 'Сустейн', 'Затухание'].map((name, envelopeIndex) => `
-              <div class="envelope-row">
-                <label class="tile" for="env-${voiceIndex}-${envelopeIndex}">${name}</label>
-                <input
-                  id="env-${voiceIndex}-${envelopeIndex}"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value="${voice.envelope[envelopeIndex]}"
-                  aria-label="${name}, ${title}"
-                  data-envelope="${envelopeIndex}"
-                >
-              </div>
-            `).join('')}
-          </div>
-
-          <div class="filter-module">
-            <div class="filter-dots" role="group" aria-label="Пять положений фильтра ${title}">
-              ${dotButtons}
-            </div>
-            ${knobHTML(`Фильтр ${title}`, voice.filter, {
-              min: 0,
-              max: 4,
-              step: 1,
-              unit: '',
-              format: 'filter',
-              className: 'filter-knob'
-            })}
-          </div>
-
-          <div class="plate modulation-module">
-            <div class="modulation-top">
-              <span class="tile modulation-title">Модуляция</span>
-              <button
-                class="switch"
-                type="button"
-                data-mod
-                aria-label="Модуляция ${title}"
-                aria-pressed="${voice.mod}"
-                title="Включить / выключить модуляцию"
-              ></button>
-            </div>
-
-            <div class="modulation-knobs">
-              ${knobHTML(`Скорость ${title}`, voice.rate, { className: 'rate-knob' })}
-              ${knobHTML(`Сила ${title}`, voice.depth, { className: 'depth-knob' })}
-            </div>
-          </div>
-        </section>
-      `;
-    }).join('');
-
-    $$('.voice').forEach((root, voiceIndex) => {
-      const voice = state.voices[voiceIndex];
-
-      root.querySelector('[data-volume]').addEventListener('input', event => {
-        voice.volume = Number(event.target.value);
-        feedback(`Громкость 0${voiceIndex + 1}: ${voice.volume}%`);
-        save();
-      });
-
-      root.querySelector('[data-disc]').addEventListener('click', event => {
-        const disc = event.currentTarget;
-        voice.enabled = !voice.enabled;
-        disc.setAttribute('aria-pressed', String(voice.enabled));
-        disc.classList.remove('snap');
-        void disc.offsetWidth;
-        disc.classList.add('snap');
-        feedback(`Голос 0${voiceIndex + 1} ${voice.enabled ? 'включён' : 'выключен'}`);
-        save();
-      });
-
-      root.querySelectorAll('[data-wave]').forEach(button => {
-        button.addEventListener('click', () => {
-          voice.wave = Number(button.dataset.wave);
-          root.querySelectorAll('[data-wave]').forEach(waveButton => {
-            const active = waveButton === button;
-            waveButton.classList.toggle('active', active);
-            waveButton.setAttribute('aria-pressed', String(active));
-          });
-
-          const displaySVG = root.querySelector('.wave-display svg');
-          displaySVG.setAttribute('aria-label', `Текущая форма волны: ${WAVE_NAMES[voice.wave]}`);
-          feedback(`Голос 0${voiceIndex + 1} · ${WAVE_NAMES[voice.wave]}`);
-          save();
-        });
-      });
-
-      root.querySelectorAll('[data-envelope]').forEach(input => {
-        input.addEventListener('input', () => {
-          const envelopeIndex = Number(input.dataset.envelope);
-          voice.envelope[envelopeIndex] = Number(input.value);
-          feedback(`${input.getAttribute('aria-label')}: ${input.value}%`);
-          save();
-        });
-      });
-
-      const filterKnob = root.querySelector('.filter-knob .knob');
-      const updateFilterUI = value => {
-        voice.filter = value;
-        root.querySelectorAll('[data-filter]').forEach(dot => {
-          dot.setAttribute('aria-pressed', String(Number(dot.dataset.filter) === value));
-        });
-        feedback(`Фильтр 0${voiceIndex + 1}: положение ${value + 1} из 5`);
-      };
-
-      bindKnob(filterKnob, value => {
-        updateFilterUI(value);
-      }, { min: 0, max: 4, step: 1, unit: '', format: 'filter' });
-
-      root.querySelectorAll('[data-filter]').forEach(dot => {
-        dot.addEventListener('click', () => {
-          const value = Number(dot.dataset.filter);
-          setKnobElement(filterKnob, value, { min: 0, max: 4, unit: '', format: 'filter' });
-          updateFilterUI(value);
-          save();
-        });
-      });
-
-      const modKnobs = root.querySelectorAll('.modulation-knobs .knob');
-      bindKnob(modKnobs[0], value => {
-        voice.rate = value;
-        feedback(`Скорость модуляции 0${voiceIndex + 1}: ${value}%`);
-      });
-      bindKnob(modKnobs[1], value => {
-        voice.depth = value;
-        feedback(`Сила модуляции 0${voiceIndex + 1}: ${value}%`);
-      });
-
-      root.querySelector('[data-mod]').addEventListener('click', event => {
-        voice.mod = !voice.mod;
-        event.currentTarget.setAttribute('aria-pressed', String(voice.mod));
-        feedback(`Модуляция 0${voiceIndex + 1} ${voice.mod ? 'включена' : 'выключена'}`);
-        save();
-      });
-    });
-  }
-
-  /* =========================================================
-     Нотный секвенсор
-     ========================================================= */
-
-  function renderPiano() {
-    const piano = $('#piano');
-    const matrix = currentMatrix();
-
-    piano.innerHTML = PITCHES.map((pitch, row) => `
-      <span class="note-label">${pitch}</span>
-      ${Array.from({ length: 16 }, (_, column) => {
-        const outside = column >= state.length;
-        const current = playing && column === step;
-        return `
-          <button
-            type="button"
-            class="note ${outside ? 'outside' : ''} ${current ? 'current' : ''}"
-            data-row="${row}"
-            data-column="${column}"
-            aria-label="${pitch}, шаг ${column + 1}"
-            aria-pressed="${matrix[row][column]}"
-            tabindex="${row === 0 && column === 0 ? 0 : -1}"
-          ></button>
-        `;
-      }).join('')}
-    `).join('');
-
-    function setCell(button, value, painted = false) {
-      const row = Number(button.dataset.row);
-      const column = Number(button.dataset.column);
-      matrix[row][column] = value;
-      button.setAttribute('aria-pressed', String(value));
-      if (painted) button.dataset.justPainted = 'true';
-      feedback(`${PITCHES[row]} · шаг ${column + 1} · ${value ? 'добавлена' : 'убрана'}`);
-      save();
-    }
-
-    piano.querySelectorAll('.note').forEach(button => {
-      button.addEventListener('click', () => {
-        if (button.dataset.justPainted) {
-          delete button.dataset.justPainted;
-          return;
-        }
-        const row = Number(button.dataset.row);
-        const column = Number(button.dataset.column);
-        setCell(button, !matrix[row][column]);
-      });
-
-      button.addEventListener('keydown', event => {
-        let row = Number(button.dataset.row);
-        let column = Number(button.dataset.column);
-
-        if (event.key === 'ArrowRight') column = Math.min(15, column + 1);
-        else if (event.key === 'ArrowLeft') column = Math.max(0, column - 1);
-        else if (event.key === 'ArrowDown') row = Math.min(7, row + 1);
-        else if (event.key === 'ArrowUp') row = Math.max(0, row - 1);
-        else return;
-
-        event.preventDefault();
-        button.tabIndex = -1;
-        const next = piano.querySelector(`[data-row="${row}"][data-column="${column}"]`);
-        next.tabIndex = 0;
-        next.focus();
-      });
-    });
-
-    piano.addEventListener('pointerdown', event => {
-      const button = event.target.closest('.note');
-      if (!button || event.button !== 0) return;
-      event.preventDefault();
-      button.focus();
-      const row = Number(button.dataset.row);
-      const column = Number(button.dataset.column);
-      paintValue = !matrix[row][column];
-      lastPaintedButton = button;
-      setCell(button, paintValue, true);
-    });
-
-    piano.addEventListener('pointermove', event => {
-      if (paintValue === null) return;
-      const element = document.elementFromPoint(event.clientX, event.clientY);
-      const button = element && element.closest ? element.closest('.note') : null;
-      if (!button || button === lastPaintedButton) return;
-      lastPaintedButton = button;
-      setCell(button, paintValue, true);
-    });
-
-    const stopPainting = () => {
-      paintValue = null;
-      lastPaintedButton = null;
-    };
-
-    piano.addEventListener('pointerup', stopPainting);
-    piano.addEventListener('pointercancel', stopPainting);
-    piano.addEventListener('pointerleave', event => {
-      if (!event.buttons) stopPainting();
-    });
-    window.addEventListener('pointerup', stopPainting, { passive: true });
-  }
-
-  /* =========================================================
-     Ритм и эффекты
-     ========================================================= */
-
-  function renderDrums() {
-    const drums = $('#drums');
-
-    drums.innerHTML = ['Бочка', 'Малый', 'Хэт'].map((name, row) => `
-      <span class="tile drum-label">${name}</span>
-      ${state.drums[row].map((value, column) => `
-        <button
-          type="button"
-          class="tile drum-step ${playing && column === step % 8 ? 'current' : ''}"
-          data-drum="${row}"
-          data-step="${column}"
-          aria-label="${name}, шаг ${column + 1}"
-          aria-pressed="${value}"
-        ></button>
-      `).join('')}
-    `).join('') + `
-      <span class="tile drum-label">Скетч</span>
-      ${[0, 1, 2].map(index => `
-        <button
-          type="button"
-          class="tile drum-step sketch-select ${state.sketch === index ? 'active' : ''}"
-          data-sketch="${index}"
-          aria-label="Ритмический скетч ${index + 1}"
-          aria-pressed="${state.sketch === index}"
-        >${index + 1}</button>
-      `).join('')}
-      ${'<span aria-hidden="true"></span>'.repeat(5)}
-    `;
-
-    drums.querySelectorAll('[data-drum]').forEach(button => {
-      button.addEventListener('click', () => {
-        const row = Number(button.dataset.drum);
-        const column = Number(button.dataset.step);
-        state.drums[row][column] = !state.drums[row][column];
-        button.setAttribute('aria-pressed', String(state.drums[row][column]));
-        feedback(`${button.getAttribute('aria-label')} · ${state.drums[row][column] ? 'включён' : 'выключен'}`);
-        save();
-      });
-    });
-
-    drums.querySelectorAll('[data-sketch]').forEach(button => {
-      button.addEventListener('click', () => {
-        state.sketch = Number(button.dataset.sketch);
-        state.drums = clone(DRUM_PRESETS[state.sketch]);
-        renderDrums();
-        updateStepUI();
-        feedback(`Скетч ${state.sketch + 1} · заготовка ритма`);
-        save();
-      });
-    });
-  }
-
-  function renderControls() {
-    $('#sequence-knobs').innerHTML = `
-      ${knobHTML('Длина', state.length, {
-        min: 1,
-        max: 16,
-        step: 1,
-        unit: ' шагов',
-        className: 'length-knob'
-      })}
-      ${knobHTML('Свинг', state.swing, {
-        min: 0,
-        max: 60,
-        step: 1,
-        unit: '%',
-        className: 'swing-knob'
-      })}
-    `;
-
-    const lengthKnob = $('#sequence-knobs .length-knob .knob');
-    const swingKnob = $('#sequence-knobs .swing-knob .knob');
-
-    bindKnob(lengthKnob, value => {
-      state.length = value;
-      if (step >= value) step = 0;
-      renderPiano();
-      updateStepUI();
-      feedback(`Длина последовательности: ${value} шагов`);
-    }, { min: 1, max: 16, step: 1, unit: ' шагов' });
-
-    bindKnob(swingKnob, value => {
-      state.swing = value;
-      feedback(`Свинг: ${value}%`);
-      if (playing) scheduleTick();
-    }, { min: 0, max: 60, step: 1, unit: '%' });
-
-    $('#effects').innerHTML = ['Эхо', 'Объём', 'Искажение', 'Плавность'].map((label, index) => `
-      <div class="effect">
-        ${knobHTML(label, state.effects[index])}
-        <span class="tile knob-label">${label}</span>
-      </div>
-    `).join('');
-
-    $('#effects').querySelectorAll('.knob').forEach((knob, index) => {
-      bindKnob(knob, value => {
-        state.effects[index] = value;
-        feedback(`${knob.getAttribute('aria-label')}: ${value}%`);
-      });
-    });
-  }
-
-  /* =========================================================
-     Визуальный транспорт
-     ========================================================= */
-
-  function updateStepUI() {
-    $('#step-status').textContent = `Шаг ${String(step + 1).padStart(2, '0')} / ${state.length}`;
-
-    $$('#piano .note').forEach(button => {
-      button.classList.toggle('current', playing && Number(button.dataset.column) === step);
-    });
-
-    $$('.drum-step[data-step]').forEach(button => {
-      button.classList.toggle('current', playing && Number(button.dataset.step) === step % 8);
-    });
-  }
-
-  function scheduleTick() {
-    clearTimeout(timerId);
-    if (!playing) return;
-
-    const baseDelay = 60000 / state.bpm / 4;
-    const swingFactor = 1 + (step % 2 === 0 ? 1 : -1) * (state.swing / 100);
-    const delay = baseDelay * clamp(swingFactor, .4, 1.6);
-
-    timerId = setTimeout(() => {
-      step = (step + 1) % state.length;
-      updateStepUI();
-      scheduleTick();
-    }, delay);
-  }
-
-  function setPlaying(value) {
-    if (playing === value) return;
-    playing = value;
-    clearTimeout(timerId);
-    timerId = null;
-
-    $('.board').classList.toggle('is-playing', playing);
-    $('#play').classList.toggle('active', playing);
-    $('#play').setAttribute('aria-pressed', String(playing));
-    $('#play').setAttribute('aria-label', playing ? 'Пауза' : 'Запустить визуальное воспроизведение');
-    $('#play').innerHTML = playing
-      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>'
-      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 14 8-14 8V4Z"/></svg>';
-
-    updateStepUI();
-    if (playing) scheduleTick();
-    feedback(playing ? 'Идёт визуальное воспроизведение' : 'Пауза');
-  }
-
-  function stopAndRewind() {
-    setPlaying(false);
-    step = 0;
-    updateStepUI();
-    feedback('Стоп · в начало');
-  }
-
-  /* =========================================================
-     Анимация волны — единый requestAnimationFrame
-     ========================================================= */
-
-  function envelopeLevel(voice, seconds) {
-    const attack = .06 + (voice.envelope[0] / 100) * .42;
-    const decay = .06 + (voice.envelope[1] / 100) * .32;
-    const sustainTime = .24;
-    const release = .06 + (voice.envelope[3] / 100) * .55;
-    const sustain = voice.envelope[2] / 100;
-    const total = attack + decay + sustainTime + release;
-    const time = seconds % total;
-
-    if (time < attack) return time / attack;
-    if (time < attack + decay) {
-      const position = (time - attack) / decay;
-      return 1 - position * (1 - sustain);
-    }
-    if (time < attack + decay + sustainTime) return sustain;
-
-    const position = (time - attack - decay - sustainTime) / release;
-    return sustain * (1 - position);
-  }
-
-  function waveformValue(type, phase) {
-    if (type === 0) return Math.sin(phase * Math.PI * 2);
-    if (type === 1) return 1 - 4 * Math.abs(phase - .5);
-    if (type === 2) return phase * 2 - 1;
-    return phase < .5 ? 1 : -1;
-  }
-
-  function drawWaves(time) {
-    lastFrameTime = time;
-    $$('.voice').forEach(root => {
-      const voiceIndex = Number(root.dataset.channel);
-      const voice = state.voices[voiceIndex];
-      const path = root.querySelector('.wave-display path');
-      if (!path) return;
-
-      const seconds = reducedMotion.matches ? 0 : time / 1000;
-      const level = envelopeLevel(voice, seconds);
-      const amplitude = 5 + (voice.volume / 100) * 22 * Math.max(.08, level);
-      const cycles = 1.1 + voice.filter * .28 + voice.envelope[0] / 120;
-      const phaseSpeed = .42 + voice.envelope[1] / 120 + (voice.mod ? voice.rate / 34 : 0);
-      const modulation = voice.mod
-        ? (voice.depth / 100) * Math.sin(seconds * (1.2 + voice.rate / 18))
-        : 0;
-
-      let d = '';
-      for (let x = 0; x <= 120; x += 2) {
-        let phase = (x / 120) * cycles - seconds * phaseSpeed;
-        phase = ((phase % 1) + 1) % 1;
-
-        let y = waveformValue(voice.wave, phase);
-        y *= 1 + modulation * .22;
-        y = clamp(y, -1, 1);
-
-        const py = clamp(32 - y * amplitude, 6, 58);
-        d += `${x === 0 ? 'M' : 'L'}${x} ${py.toFixed(2)} `;
-      }
-
-      path.setAttribute('d', d.trim());
-      path.style.strokeWidth = String(2 + voice.filter * .35);
-      path.style.opacity = voice.enabled ? String(.55 + voice.filter * .08) : '.35';
-    });
-  }
-
-  function animationLoop(time) {
-    drawWaves(time);
-    requestAnimationFrame(animationLoop);
-  }
-
-  /* =========================================================
-     Щелчок детали через Tone.js
-     ========================================================= */
-
-  const TONE_URL = 'https://cdn.jsdelivr.net/npm/tone@14.8.49/build/Tone.js';
-  let toneScriptPromise = null;
-  let clickSynth = null;
-  let clickFilter = null;
-
-  function loadToneScript() {
-    if (window.Tone) return Promise.resolve();
-
-    if (!toneScriptPromise) {
-      toneScriptPromise = new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = TONE_URL;
-        script.async = true;
-        script.onload = resolve;
-        script.onerror = reject;
-        document.head.appendChild(script);
-      });
-    }
-
-    return toneScriptPromise;
-  }
-
-  async function prepareClickSynth() {
-    await loadToneScript();
-
-    if (!window.Tone) return false;
-    await Tone.start();
-
-    if (!clickSynth) {
-      clickFilter = new Tone.Filter({
-        type: 'bandpass',
-        frequency: 1900,
-        Q: 1.4
-      }).toDestination();
-
-      clickSynth = new Tone.NoiseSynth({
-        noise: { type: 'pink' },
-        envelope: {
-          attack: .001,
-          decay: .034,
-          sustain: 0,
-          release: .004
-        }
-      }).connect(clickFilter);
-    }
-
-    return true;
-  }
-
-  async function playBrickClick() {
-    try {
-      if (await prepareClickSynth()) {
-        clickSynth.triggerAttackRelease('32n', Tone.now(), .72);
-      }
-    } catch (_) {
-      /* Звук не должен прерывать интерфейс. */
-    }
-  }
-
-  // Предзагружаем Tone.js по первому нажатию, но не создаём аудиоконтекст до жеста.
-  document.addEventListener('pointerdown', event => {
-    if (event.target.closest('button')) void loadToneScript().catch(() => {});
-  }, true);
-
-  document.addEventListener('keydown', event => {
-    if (event.target.closest('button')) void loadToneScript().catch(() => {});
-  }, true);
-
-  // Один обработчик на все кнопки: мышь, касание и клавиатура.
-  document.addEventListener('click', event => {
-    if (event.target.closest('button')) void playBrickClick();
-  }, true);
-
-  /* =========================================================
-     Общий рендер и события
-     ========================================================= */
-
-  function updateSelectionButtons() {
-    $$('[data-voice]').forEach(button => {
-      const active = Number(button.dataset.voice) === state.editVoice;
-      button.classList.toggle('active', active);
-      button.setAttribute('aria-pressed', String(active));
-    });
-
-    $$('[data-pattern]').forEach(button => {
-      const active = Number(button.dataset.pattern) === state.pattern;
-      button.classList.toggle('active', active);
-      button.setAttribute('aria-pressed', String(active));
-    });
-  }
-
-  function renderAll() {
-    $('#track-name').value = state.trackName;
-    $('#bpm').value = state.bpm;
-    renderVoices();
-    renderPiano();
-    renderDrums();
-    renderControls();
-    updateSelectionButtons();
-    updateStepUI();
-    drawWaves(performance.now());
-  }
-
-  $('#play').addEventListener('click', () => setPlaying(!playing));
-  $('#stop').addEventListener('click', stopAndRewind);
-
-  $('#rewind').addEventListener('click', () => {
-    step = 0;
-    updateStepUI();
-    if (playing) scheduleTick();
-    feedback('В начало');
-  });
-
-  $('#reset').addEventListener('click', () => {
-    if (!window.confirm('Сбросить текущий скетч и все настройки к исходному состоянию?')) return;
-    setPlaying(false);
-    state = defaultState();
-    step = 0;
-    renderAll();
-    save();
-    feedback('Настройки сброшены');
-  });
-
-  $('#track-name').addEventListener('input', event => {
-    state.trackName = event.target.value.slice(0, 48);
-    save();
-  });
-
-  $('#bpm').addEventListener('input', event => {
-    const value = Number(event.target.value);
-    if (!Number.isFinite(value)) return;
-    state.bpm = Math.round(clamp(value, 40, 240));
-    feedback(`Темп: ${state.bpm} BPM`);
-    if (playing) scheduleTick();
-    save();
-  });
-
-  $('#bpm').addEventListener('change', event => {
-    const value = Math.round(numberOr(event.target.value, 120));
-    state.bpm = clamp(value, 40, 240);
-    event.target.value = state.bpm;
-    if (playing) scheduleTick();
-    save();
-  });
-
-  $$('[data-voice]').forEach(button => {
-    button.addEventListener('click', () => {
-      state.editVoice = Number(button.dataset.voice);
-      renderPiano();
-      updateSelectionButtons();
-      feedback(`Редактируются ноты голоса 0${state.editVoice + 1}`);
-      save();
-    });
-  });
-
-  $$('[data-pattern]').forEach(button => {
-    button.addEventListener('click', () => {
-      state.pattern = Number(button.dataset.pattern);
-      renderPiano();
-      updateSelectionButtons();
-      feedback(`Паттерн ${button.textContent.trim()}`);
-      save();
-    });
-  });
-
-  const guide = $('#guide');
-  $('#help').addEventListener('click', () => guide.showModal());
-  $('#close-guide').addEventListener('click', () => guide.close());
-  $('#guide-start').addEventListener('click', () => guide.close());
-
-  guide.addEventListener('click', event => {
-    if (event.target !== guide) return;
-    const box = guide.getBoundingClientRect();
-    const outside =
-      event.clientX < box.left ||
-      event.clientX > box.right ||
-      event.clientY < box.top ||
-      event.clientY > box.bottom;
-    if (outside) guide.close();
-  });
-
-  document.addEventListener('keydown', event => {
-    if (guide.open) return;
-
-    const interactive = event.target.closest(
-      'input, textarea, select, button, [role="slider"], [contenteditable="true"]'
-    );
-    if (interactive) return;
-
-    if (event.code === 'Space') {
-      event.preventDefault();
-      setPlaying(!playing);
-    } else if (event.key === 'Escape') {
-      stopAndRewind();
-    }
-  });
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && playing) setPlaying(false);
-  });
-
-  renderAll();
-
-  if (reducedMotion.matches) {
-    drawWaves(0);
-  } else {
-    requestAnimationFrame(animationLoop);
-  }
-})();
+import {keys,ids,voiceIds,degreesFor,voiceMidi,drums,meta,preset,blank,seedVoice,randomize,degreeMidi,noteName,audible} from './music.js';
+import {Engine} from './audio.js';
+import {createGuide,applyRecipeStep} from './guide.js';
+import {arrangementAt,makeAutoTarget} from './arrangement.js';
+const $=id=>document.getElementById(id);
+const storage='bricktonica-session-v3';
+let state=blank(),playing=false,busy=false,playhead=-1,guide=null,auto=null,autoSerial=0;
+const expanded=new Set();
+const waves={sine:'Синус',triangle:'Треугольник',square:'Меандр',sawtooth:'Пила'};
+const drumNames={kick:'Бочка',snare:'Малый',hat:'Хэт',clap:'Хлопок',perc:'Перкуссия'};
+const fxNames={reverb:'Реверберация',delay:'Эхо',filter:'Фильтр',chorus:'Хорус',distortion:'Искажение'};
+const russianNotes={C:'До',D:'Ре',E:'Ми',F:'Фа',G:'Соль',A:'Ля',B:'Си'};
+const ruNote=n=>n.replace(/^[A-G]/,k=>russianNotes[k]).replace('#','♯');
+const engine=new Engine(()=>state,(i,root,snapshot)=>{playhead=i;if(auto&&snapshot?.token===auto.token){state=snapshot.state;paintAuto(snapshot)}paintHead()},absolute=>auto?{...arrangementAt(auto.target,absolute),token:auto.token}:null);
+const save=()=>{try{localStorage.setItem(storage,JSON.stringify(state))}catch{}};
+const change=()=>{endAuto();state.preset='custom';engine.update();save();paintPresets();paintDiscs();guide?.refresh()};
+function range(id,key,label,value){return '<label>'+label+'<input type="range" data-track="'+id+'" data-param="'+key+'" min="0" max="100" value="'+value+'"><output>'+value+'%</output></label>'}
+function choice(id,key,label,value,options){return '<label>'+label+'<select data-track="'+id+'" data-param="'+key+'">'+options.map(([v,l])=>'<option value="'+v+'" '+(v===value?'selected':'')+'>'+l+'</option>').join('')+'</select><output>&nbsp;</output></label>'}
+const stepButton=(id,i,on,drum)=>'<button class="step '+(on?'active':'')+'" data-track="'+id+'" data-step="'+i+'" data-drum="'+drum+'" aria-label="'+drumNames[drum]+', шаг '+(i+1)+'" aria-pressed="'+on+'">'+String(i+1).padStart(2,'0')+'</button>';
+const rowLabel=(id,d)=>voiceIds.includes(id)?String(d+1):id==='chords'?({0:'Осн.',2:'Обр. 1',4:'Обр. 2'}[d]):({0:'Осн.',2:'Терция',4:'Квинта'}[d]);
+function waveformPath(wave){
+ const values={sine:x=>Math.sin(x*2*Math.PI),triangle:x=>1-4*Math.abs(x-.5),square:x=>x<.5?1:-1,sawtooth:x=>2*x-1};
+ const fn=values[wave]||values.sine;
+ return Array.from({length:161},(_,i)=>(i?'L':'M')+(i*1.5).toFixed(1)+' '+(28-19*fn((i%80)/80)).toFixed(1)).join(' ');
+}
+function voiceControls(id,t){
+ return '<div class="wave-editor"><div class="wave-label">ФОРМА ВОЛНЫ <strong data-wave-name="'+id+'">'+waves[t.wave]+'</strong></div><svg viewBox="0 0 240 56" preserveAspectRatio="none" role="img" aria-label="Форма звуковой волны"><path d="M0 28H240" class="wave-axis"/><path data-wave-path="'+id+'" d="'+waveformPath(t.wave)+'" class="wave-line"/></svg><div class="wave-buttons">'+Object.keys(waves).map(w=>'<button data-track="'+id+'" data-wave="'+w+'" class="'+(w===t.wave?'active':'')+'" aria-pressed="'+(w===t.wave)+'" title="'+waves[w]+'">'+({sine:'СИН',triangle:'ТРЕ',square:'МЕА',sawtooth:'ПИЛ'}[w])+'</button>').join('')+'</div></div>';
+}
+function disc(id,n){
+ return '<button class="disc-button" data-disc="'+id+'" aria-label="Запустить '+meta[id][0].toLowerCase()+'" aria-pressed="false"><span class="disc-rotor"><span class="disc-groove groove-one"></span><span class="disc-groove groove-two"></span><span class="disc-groove groove-three"></span><span class="disc-mark"></span><span class="disc-center">'+n+'</span></span></button>';
+}
+const gridHeader=()=>'<div class="note-row note-header"><span></span><div class="steps">'+Array.from({length:8},(_,i)=>'<span class="step-index">'+String(i+1).padStart(2,'0')+'</span>').join('')+'</div></div>';
+function noteGrid(id,t){
+ return gridHeader()+degreesFor(id).slice().reverse().map(d=>'<div class="note-row"><span class="note-label"><small>'+rowLabel(id,d)+'</small><strong data-note-label="'+id+'" data-degree="'+d+'"></strong></span><div class="steps">'+t.steps.map((v,i)=>'<button class="step note-cell '+(v.on&&v.degree===d?'active':'')+'" data-track="'+id+'" data-step="'+i+'" data-degree="'+d+'" aria-label="'+meta[id][0]+', '+rowLabel(id,d)+', шаг '+(i+1)+'" aria-pressed="'+(v.on&&v.degree===d)+'"></button>').join('')+'</div></div>').join('');
+}
+function render(){
+ $('key').innerHTML=keys.map(k=>'<option value="'+k+'">'+ruNote(k)+'</option>').join('');
+ $('key').value=state.key;$('mode').value=state.mode;$('bpm').value=state.bpm;$('master').value=state.master;$('masterValue').value=state.master+'%';
+ $('tracks').innerHTML=ids.map((id,n)=>{
+ const t=state.tracks[id],voice=voiceIds.includes(id),open=expanded.has(id);
+ const seq=id==='drums'?gridHeader()+drums.map(k=>'<div class="drum-row"><span class="drum-label">'+drumNames[k]+'</span><div class="steps">'+t.kit[k].map((v,i)=>stepButton(id,i,v,k)).join('')+'</div></div>').join(''):noteGrid(id,t);
+ let ctr=range(id,'volume','ГРОМКОСТЬ',t.volume);
+ if(voice)ctr=voiceControls(id,t)+ctr+choice(id,'octave','ОКТАВА',String(t.octave),['2','3','4','5','6'].map(o=>[o,o]))+range(id,'filter','ФИЛЬТР',t.filter)+range(id,'attack','АТАКА',t.attack)+range(id,'decay','СПАД',t.decay)+range(id,'sustain','УДЕРЖАНИЕ',t.sustain)+range(id,'release','ЗАТУХАНИЕ',t.release)+range(id,'lfoRate','СКОРОСТЬ ВИБРАТО',t.lfoRate)+range(id,'lfoDepth','ГЛУБИНА ВИБРАТО',t.lfoDepth);
+ if(id==='bass')ctr+=range(id,'filter','ФИЛЬТР',t.filter)+range(id,'length','ДЛИНА',t.length);
+ if(id==='lead')ctr+=range(id,'attack','АТАКА',t.attack)+range(id,'release','ЗАТУХАНИЕ',t.release);
+ if(id==='chords')ctr+=range(id,'filter','ФИЛЬТР',t.filter)+range(id,'attack','АТАКА',t.attack);
+ if(id==='arp')ctr+=choice(id,'direction','НАПРАВЛЕНИЕ',t.direction,[['up','Вверх'],['down','Вниз'],['bounce','Туда-обратно']])+choice(id,'speed','СКОРОСТЬ',t.speed,[['1','1 ×'],['2','2 ×'],['3','3 ×'],['4','4 ×']]);
+ if(id==='texture')ctr+=range(id,'tone','ТЕМБР',t.tone)+range(id,'release','ЗАТУХАНИЕ',t.release);
+ return '<article class="track '+(voice?'voice-track ':'')+(open?'settings-open':'')+'" data-id="'+id+'"><div class="identity"><div class="track-title"><h3>'+meta[id][0]+'</h3></div>'+(voice?disc(id,String(n+1).padStart(2,'0')):'')+'<div class="track-actions"><button data-track="'+id+'" data-action="mute" aria-pressed="'+t.mute+'" class="'+(t.mute?'muted':'')+'">ТИХО</button><button data-track="'+id+'" data-action="solo" aria-pressed="'+t.solo+'" class="'+(t.solo?'active':'')+'">СОЛО</button></div><button class="settings-toggle" data-settings="'+id+'" aria-expanded="'+open+'">'+(open?'СВЕРНУТЬ':'НАСТРОЙКИ')+'</button></div><div class="sequence">'+seq+'</div><div class="controls" '+(open?'':'hidden')+'>'+ctr+'</div></article>';
+ }).join('');
+ $('effects').innerHTML=Object.entries(state.effects).map(([id,v])=>'<article class="effect"><h3>'+fxNames[id]+'</h3><button data-fx="'+id+'" aria-pressed="'+v.on+'" class="'+(v.on?'active':'')+'">'+(v.on?'ВКЛ':'ВЫКЛ')+'</button><label '+(v.on?'':'hidden')+'>ИНТЕНСИВНОСТЬ<input type="range" data-fx-amount="'+id+'" min="0" max="100" value="'+v.amount+'"><output>'+v.amount+'%</output></label></article>').join('');
+ refreshNotes();paintPresets();paintHead();paintDiscs();guide?.refresh();
+}
+function refreshNotes(){
+ // Only called on explicit edits (key, scale, octave or scene), never on a playback tick.
+ $('currentChord').textContent=state.progression.map(d=>ruNote(noteName(degreeMidi(state.key,state.mode,d,4)).replace(/\d+$/,''))).join(' · ');
+ document.querySelectorAll('[data-note-label]').forEach(el=>{
+ const id=el.dataset.noteLabel,d=Number(el.dataset.degree),voice=voiceIds.includes(id);
+ const label=voice?ruNote(noteName(voiceMidi(state,id,d))):rowLabel(id,d);
+ el.textContent=label;
+ el.previousElementSibling.textContent=voice?String(d+1):'';
+ document.querySelectorAll('[data-track="'+id+'"][data-degree="'+d+'"]').forEach(b=>b.setAttribute('aria-label',meta[id][0]+', '+label+', шаг '+(Number(b.dataset.step)+1)));
+ });
+}
+function paintHead(){document.querySelectorAll('[data-step]').forEach(el=>el.classList.toggle('playhead',playing&&Number(el.dataset.step)===playhead));$('clock').textContent=(playhead<0?'00':String(playhead+1).padStart(2,'0'))+' / 08'}
+function paintPresets(){document.querySelectorAll('[data-preset]').forEach(el=>el.classList.toggle('active',el.dataset.preset===state.preset))}
+function paintDiscs(){
+ for(const id of voiceIds){const b=document.querySelector('[data-disc="'+id+'"]');if(!b)continue;
+ const hasNotes=state.tracks[id].steps.some(x=>x.on),spinning=playing&&hasNotes&&audible(state,id);
+ b.classList.toggle('spinning',spinning);b.setAttribute('aria-pressed',String(spinning));
+ b.setAttribute('aria-label',(spinning?'Приглушить ':'Запустить ')+meta[id][0].toLowerCase());
+ }
+}
+function showSettings(id,open=true){
+ if(open)expanded.add(id);else expanded.delete(id);
+ const track=document.querySelector('[data-id="'+id+'"]'),toggle=track.querySelector('[data-settings]');
+ track.classList.toggle('settings-open',open);track.querySelector('.controls').hidden=!open;
+ toggle.setAttribute('aria-expanded',String(open));toggle.textContent=open?'СВЕРНУТЬ':'НАСТРОЙКИ';
+ guide?.refresh();
+}
+function transport(label){$('status').textContent=label;$('status').classList.toggle('sr-only',!label.startsWith('ОШИБКА'));$('play').classList.toggle('active',playing);$('play').setAttribute('aria-pressed',String(playing));$('pause').classList.toggle('active',!playing&&playhead>=0);paintDiscs();paintHead()}
+async function play(){if(busy||playing)return;busy=true;$('status').textContent='ЗАПУСК ЗВУКА…';try{await engine.play();playing=true;transport('ВОСПРОИЗВЕДЕНИЕ')}catch(e){console.error(e);transport('ОШИБКА ЗВУКА · ПОВТОРИТЕ ПУСК')}finally{busy=false}}
+function pause(){if(busy)return;engine.halt(false);playing=false;transport('ПАУЗА')}
+function stop(){if(busy)return;endAuto();engine.halt(true);playing=false;playhead=-1;transport('ОСТАНОВЛЕНО')}
+function hasSound(id){const t=state.tracks[id];return audible(state,id)&&(id==='drums'?drums.some(k=>t.kit[k].some(Boolean)):t.steps.some(x=>x.on))}
+function syncVoice(id){
+ const t=state.tracks[id],track=document.querySelector('[data-id="'+id+'"]');
+ track.querySelectorAll('[data-step]').forEach(el=>{const step=t.steps[Number(el.dataset.step)],on=step.on&&step.degree===Number(el.dataset.degree);el.classList.toggle('active',on);el.setAttribute('aria-pressed',String(on))});
+ for(const action of ['mute','solo']){const el=track.querySelector('[data-action="'+action+'"]');el.classList.toggle(action==='mute'?'muted':'active',t[action]);el.setAttribute('aria-pressed',String(t[action]))}
+}
+async function toggleDisc(id){
+ if(busy)return;endAuto();
+ const t=state.tracks[id];
+ if(playing&&hasSound(id)){t.mute=true;syncVoice(id);change();if(!ids.some(hasSound))pause();return}
+ seedVoice(state,id);t.mute=false;
+ if(ids.some(k=>state.tracks[k].solo))t.solo=true;
+ showSettings(id);syncVoice(id);change();await play();
+}
+function endAuto(){
+ if(!auto)return;
+ const target=auto.target;auto=null;$('auto-panel').hidden=true;
+ // Empty layers remain editable and audible when the player adds new cells.
+ for(const id of ids){const t=state.tracks[id],empty=id==='drums'?!drums.some(k=>t.kit[k].some(Boolean)):!t.steps.some(x=>x.on);
+ if(empty&&t.volume===0){t.volume=target.tracks[id].volume;const input=document.querySelector('[data-track="'+id+'"][data-param="volume"]');if(input){input.value=t.volume;input.nextElementSibling.value=t.volume+'%'}}}
+ document.querySelectorAll('.auto-focus').forEach(el=>el.classList.remove('auto-focus'));
+ engine.update();save();
+}
+function paintAuto(snapshot){
+ if(!auto)return;
+ $('auto-section').textContent=snapshot.section;
+ $('auto-progress').style.width=(snapshot.progress*100)+'%';
+ $('auto-progress').parentElement.setAttribute('aria-valuenow',String(Math.round(snapshot.progress*100)));
+ for(const b of document.querySelectorAll('[data-step]')){
+ const t=state.tracks[b.dataset.track],i=Number(b.dataset.step);
+ const on=b.dataset.drum?t.kit[b.dataset.drum][i]:t.steps[i].on&&t.steps[i].degree===Number(b.dataset.degree);
+ b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));
+ }
+ for(const input of document.querySelectorAll('[data-param="volume"]')){
+ const v=state.tracks[input.dataset.track].volume;input.value=Math.round(v);input.nextElementSibling.value=Math.round(v)+'%';
+ }
+ for(const b of document.querySelectorAll('[data-fx]')){
+ const v=state.effects[b.dataset.fx],slider=document.querySelector('[data-fx-amount="'+b.dataset.fx+'"]');
+ b.classList.toggle('active',v.on);b.setAttribute('aria-pressed',String(v.on));b.textContent=v.on?'ВКЛ':'ВЫКЛ';
+ slider.closest('label').hidden=!v.on;slider.value=v.amount;slider.nextElementSibling.value=v.amount+'%';
+ }
+ paintDiscs();
+ const marker=snapshot.cycle+':'+snapshot.bar;
+ if(auto.lastBar!==marker){
+ auto.lastBar=marker;
+ document.querySelectorAll('.auto-focus').forEach(el=>el.classList.remove('auto-focus'));
+ if(snapshot.focus){const el=document.querySelector('[data-id="'+snapshot.focus+'"]');el?.classList.add('auto-focus');
+ if(snapshot.cycle===0&&snapshot.bar<8)el?.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})}
+ }
+}
+async function startAuto(id){
+ if(busy)return;
+ stop();const target=makeAutoTarget(id);
+ state=blank();Object.assign(state,{bpm:target.bpm,key:target.key,mode:target.mode,progression:[...target.progression],master:target.master});
+ // Keep the chosen recipe's actual timbres while starting with empty grids.
+ for(const track of ids){const empty=state.tracks[track];state.tracks[track]={...target.tracks[track],steps:empty.steps,kit:empty.kit,volume:0}}
+ expanded.clear();auto={target,token:++autoSerial,lastBar:null};render();
+ $('auto-name').textContent='Автосборка · '+({morning:'Утро',day:'День',evening:'Вечер'}[id]);
+ $('auto-section').textContent='Вступление';$('auto-progress').style.width='0%';$('auto-progress').parentElement.setAttribute('aria-valuenow','0');$('auto-panel').hidden=false;
+ await play();if(!playing)endAuto();
+}
+$('auto-manual').onclick=()=>endAuto();
+$('play').addEventListener('click',play);$('pause').addEventListener('click',pause);$('stop').addEventListener('click',stop);
+function adjustTempo(delta){state.bpm=Math.min(160,Math.max(60,state.bpm+delta));$('bpm').value=state.bpm;change()}
+$('bpmDown').onclick=()=>adjustTempo(-1);$('bpmUp').onclick=()=>adjustTempo(1);
+for(const id of ['key','mode','bpm','master'])$(id).addEventListener(id==='master'?'input':'change',e=>{const v=e.target.value;if(id==='bpm'){state.bpm=Math.max(60,Math.min(160,Number(v)||108));e.target.value=state.bpm}else if(id==='master'){state.master=Number(v);$('masterValue').value=v+'%'}else{state[id]=v;refreshNotes()}change()});
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.disc){toggleDisc(d.disc);return}
+ if(d.settings){showSettings(d.settings,!expanded.has(d.settings));return}
+ if(d.preset){if(busy)return;const was=playing;stop();state=preset(d.preset);for(const id of ids)expanded.add(id);engine.update();save();render();if(was)play();return}
+ if(d.wave||d.step!==undefined||d.action||d.fx)endAuto();
+ if(d.wave){const t=state.tracks[d.track];t.wave=d.wave;document.querySelectorAll('[data-track="'+d.track+'"][data-wave]').forEach(el=>{const active=el.dataset.wave===t.wave;el.classList.toggle('active',active);el.setAttribute('aria-pressed',active)});document.querySelector('[data-wave-path="'+d.track+'"]').setAttribute('d',waveformPath(t.wave));document.querySelector('[data-wave-name="'+d.track+'"]').textContent=waves[t.wave];change()}
+ if(d.step!==undefined){const t=state.tracks[d.track],i=Number(d.step);if(d.drum){const v=t.kit[d.drum][i]=!t.kit[d.drum][i];b.classList.toggle('active',v);b.setAttribute('aria-pressed',v)}else{const step=t.steps[i],degree=Number(d.degree);step.on=!(step.on&&step.degree===degree);step.degree=degree;document.querySelectorAll('[data-track="'+d.track+'"][data-step="'+i+'"]').forEach(el=>{const active=step.on&&Number(el.dataset.degree)===degree;el.classList.toggle('active',active);el.setAttribute('aria-pressed',active)})}showSettings(d.track);change()}
+ if(d.action){const t=state.tracks[d.track],v=t[d.action]=!t[d.action];b.classList.toggle(d.action==='mute'?'muted':'active',v);b.setAttribute('aria-pressed',v);change()}
+ if(d.fx){const f=state.effects[d.fx];f.on=!f.on;const slider=document.querySelector('[data-fx-amount="'+d.fx+'"]');slider.closest('label').hidden=!f.on;if(f.on&&f.amount===0){f.amount=25;slider.value=25;slider.nextElementSibling.value='25%'}b.textContent=f.on?'ВКЛ':'ВЫКЛ';b.classList.toggle('active',f.on);b.setAttribute('aria-pressed',f.on);change()}
+});
+document.addEventListener('input',e=>{const d=e.target.dataset;if(d.param&&e.target.type==='range'){const v=Number(e.target.value);endAuto();state.tracks[d.track][d.param]=v;e.target.value=v;e.target.nextElementSibling.value=v+'%';change()}if(d.fxAmount){const v=Number(e.target.value);endAuto();state.effects[d.fxAmount].amount=v;e.target.nextElementSibling.value=v+'%';change()}});
+document.addEventListener('change',e=>{const d=e.target.dataset;if(d.param&&e.target.tagName==='SELECT'){state.tracks[d.track][d.param]=e.target.value;refreshNotes();change()}});
+$('random').onclick=()=>{endAuto();randomize(state);for(const id of ids)expanded.add(id);change();render()};
+$('clear').onclick=()=>{if(busy)return;stop();state=blank();expanded.clear();change();render()};
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&!['INPUT','SELECT','BUTTON'].includes(e.target.tagName)){e.preventDefault();playing?pause():play()}if(e.code==='KeyM'&&!['INPUT','SELECT'].includes(e.target.tagName))stop()});
+function frame(){const peak=engine.frame();$('meter').style.width=Math.min(100,peak*100)+'%';$('db').value=peak>.0001?(20*Math.log10(peak)).toFixed(1)+' дБ':'−∞ дБ';requestAnimationFrame(frame)}
+render();
+guide=createGuide({
+ state:()=>state,
+ reset(id){if(busy)return false;stop();state=blank();state.progression=[...preset(id).progression];expanded.clear();change();render();return true},
+ apply(target,step){applyRecipeStep(state,target,step);if(step.kind==='track')expanded.add(step.track);change();render()},
+ play,auto:startAuto
+});
+guide.startOnEntry();frame();

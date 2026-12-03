@@ -1,14 +1,47 @@
 <!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="utf-8">
-  <meta http-equiv="refresh" content="0; url=html/">
-  <title>BRICKTONICA</title>
-  <script>
-    location.replace('html/');
-  </script>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BRICKTONICA — модульный синтезатор</title>
+<link rel="stylesheet" href="css/style.css">
+<script async src="https://cdn.jsdelivr.net/npm/tone@14.8.49/build/Tone.js"></script>
 </head>
 <body>
-  Открываю синтезатор…
-</body>
-</html>
+<main class="workstation">
+<header><h1>BRICKTONICA<span>.</span></h1><div class="header-tools"><button id="instructions" class="instruction-button">Инструкции</button><span id="status" class="sr-only" role="status"></span><span id="clock" class="sr-only" aria-hidden="true"></span></div></header>
+<section class="master panel" aria-label="Главные настройки">
+<div class="transport"><button id="play" class="primary">▶ ПУСК</button><button id="pause">Ⅱ ПАУЗА</button><button id="stop">■ СТОП</button></div>
+<div class="tempo"><label for="bpm">ТЕМП</label><div class="tempo-stepper"><button id="bpmDown" aria-label="Уменьшить темп">−</button><input id="bpm" type="number" min="60" max="160" value="108" aria-label="Темп в ударах в минуту"><button id="bpmUp" aria-label="Увеличить темп">+</button></div></div>
+<label>ТОНАЛЬНОСТЬ <select id="key" aria-label="Тональность"></select></label><label>ЛАД <select id="mode" aria-label="Музыкальный лад"><option value="major">Мажор</option><option value="minor">Минор</option><option value="dorian">Дорийский</option></select></label>
+<label>ОБЩАЯ ГРОМКОСТЬ <input id="master" type="range" min="0" max="100"><output id="masterValue"></output></label>
+<div class="meter"><span>УРОВЕНЬ</span><div class="meter-track"><i id="meter"></i></div><output id="db">−∞ дБ</output></div>
+</section>
+<section class="scene panel"><strong>Сборки</strong><div class="scene-buttons"><button data-preset="morning">УТРО</button><button data-preset="day">ДЕНЬ</button><button data-preset="evening">ВЕЧЕР</button></div><div class="scene-buttons"><button id="random">↻ СЛУЧАЙНО</button><button id="clear">ОЧИСТИТЬ</button></div></section>
+<section id="auto-panel" class="auto-panel panel" aria-label="Автосборка" hidden>
+ <div class="auto-text"><strong id="auto-name">Автосборка</strong><span id="auto-section"></span></div>
+ <div class="auto-progress" role="progressbar" aria-label="Ход композиции" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="auto-progress"></i></div>
+ <button id="auto-manual">ПРОДОЛЖИТЬ ВРУЧНУЮ</button>
+</section>
+<div class="section-heading"><h2>МОДУЛИ</h2></div>
+<span id="currentChord" class="sr-only"></span>
+<section id="tracks" aria-label="Секвенсоры"></section>
+<div class="section-heading"><h2>ЭФФЕКТЫ</h2></div>
+<section id="effects" class="effects"></section>
+</main>
+<dialog id="instruction-menu" class="instruction-menu" aria-labelledby="instruction-title">
+ <div class="instruction-heading"><h2 id="instruction-title">Инструкции</h2><button id="close-instructions" aria-label="Закрыть">×</button></div>
+ <button id="restart-tour" class="tour-option"><strong>Как пользоваться синтезатором →</strong></button>
+ <div id="recipe-list" class="recipe-list"></div>
+ <p class="instruction-note">Выбор сборки начнёт новую пустую композицию. Текущие ноты будут очищены.</p>
+</dialog>
+<div id="guide-spotlight" class="guide-spotlight" hidden></div>
+<aside id="guide-card" class="guide-card" aria-label="Пошаговая инструкция" hidden>
+ <div class="guide-top"><span id="guide-counter"></span><button id="guide-close" aria-label="Пропустить инструкцию">×</button></div>
+ <div class="guide-progress"><i id="guide-progress"></i></div>
+ <h2 id="guide-title"></h2><p id="guide-text"></p>
+ <p id="guide-check" class="guide-check" hidden></p>
+ <div class="guide-actions"><button id="guide-back">← НАЗАД</button><button id="guide-apply" hidden>ЗАПОЛНИТЬ ШАГ</button><button id="guide-next" class="primary">ДАЛЕЕ →</button></div>
+ <button id="guide-skip" class="guide-skip">Пропустить инструкцию</button>
+</aside>
+<script type="module" src="js/app.js"></script>
+</body></html>
