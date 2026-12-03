@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {Engine} from '../js/audio.js';
 import {preset,ids} from '../js/music.js';
 import {makeAutoTarget,arrangementAt} from '../js/arrangement.js';
+import {renderMixWav} from '../js/export.js';
 // A structural Web Audio double: verifies graph, scheduling and cleanup,
 // not waveform quality or the native browser audio implementation.
 class Param{value=0;setValueAtTime(v){this.value=v}exponentialRampToValueAtTime(v){this.value=v}setTargetAtTime(v){this.value=v}cancelScheduledValues(){}}
@@ -18,6 +19,11 @@ class Context{
  createBuffer(n,len){const arrays=Array.from({length:n},()=>new Float32Array(len));return {getChannelData:i=>arrays[i]}}
 }
 globalThis.window={AudioContext:Context};
+test('offline export builds the same graph and schedules a full composition',async()=>{
+ let context;class Offline extends Context{constructor(channels,length,rate){super();this.sampleRate=rate;this.length=length;this.channels=channels;this.started=[];context=this}createOscillator(){const n=super.createOscillator();const start=n.start.bind(n);n.start=t=>{this.started.push(t);start(t)};return n}async startRendering(){const data=new Float32Array(this.length);return {numberOfChannels:this.channels,length:this.length,sampleRate:this.sampleRate,getChannelData:()=>data}}}
+ globalThis.OfflineAudioContext=Offline;
+ try{const s=preset('day'),blob=await renderMixWav(s,4);assert.equal(blob.type,'audio/wav');assert.equal(blob.size,44+context.length*4);assert.ok(context.started.length>32);assert.ok(Math.max(...context.started.filter(Number.isFinite))>6);const auto=await renderMixWav(s,4,true);assert.ok(auto.size>blob.size);assert.ok(Math.max(...context.started.filter(Number.isFinite))>25)}finally{delete globalThis.OfflineAudioContext}
+});
 test('each solo instrument schedules sources and cleanup',async()=>{
  const s=preset('day');const e=new Engine(()=>s,()=>{});
  await e.init();assert.equal(e.analyser.outputs[0],e.ctx.destination);

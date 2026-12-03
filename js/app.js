@@ -2,9 +2,13 @@ import {keys,ids,voiceIds,degreesFor,voiceMidi,drums,meta,preset,blank,seedVoice
 import {Engine} from './audio.js';
 import {createGuide,applyRecipeStep} from './guide.js';
 import {arrangementAt,makeAutoTarget} from './arrangement.js';
+import {encodeMix,decodeMix,renderMixWav} from './export.js';
 const $=id=>document.getElementById(id);
 const storage='bricktonica-session-v3';
 let state=blank(),playing=false,busy=false,playhead=-1,guide=null,auto=null,autoSerial=0;
+let incoming=null;
+try{incoming=decodeMix(location.hash);if(incoming)state=incoming.state}catch(e){console.warn('Некорректная ссылка на композицию',e)}
+window.addEventListener('hashchange',()=>{if(location.hash.startsWith('#mix='))location.reload()});
 const expanded=new Set();
 const waves={sine:'Синус',triangle:'Треугольник',square:'Меандр',sawtooth:'Пила'};
 const drumNames={kick:'Бочка',snare:'Малый',hat:'Хэт',clap:'Хлопок',perc:'Перкуссия'};
@@ -143,6 +147,24 @@ async function startAuto(id){
  $('auto-section').textContent='Вступление';$('auto-progress').style.width='0%';$('auto-progress').parentElement.setAttribute('aria-valuenow','0');$('auto-panel').hidden=false;
  await play();if(!playing)endAuto();
 }
+const exportDialog=$('export-dialog');let exportMode='download',exportSnapshot=null,exportAutomatic=false,exportBusy=false;
+function openExport(mode){
+ if(exportBusy)return;exportMode=mode;exportAutomatic=!!auto;exportSnapshot=structuredClone(auto?.target||state);
+ const sharing=mode==='share';$('export-title').textContent=sharing?'Поделиться мелодией':'Скачать мелодию';
+ $('export-description').textContent=sharing?'По ссылке откроются все ноты, тембры, эффекты и настройки твоей сборки.':exportAutomatic?'Полная автосборка от вступления до завершения.':'Сохрани текущую сборку в аудиофайл с эффектами.';
+ $('export-length').hidden=sharing||exportAutomatic;$('share-link').hidden=!sharing;$('export-message').textContent='';$('export-confirm').textContent=sharing?'Копировать ссылку':'Скачать WAV';
+ if(sharing){const url=new URL(location.protocol==='file:'?'https://zdarzuzz.github.io/BRICKTONIKA/':location.href);url.hash='mix='+encodeMix(exportSnapshot,exportAutomatic);$('share-link').value=url.href;if(location.protocol==='file:')$('export-message').textContent='Ссылка заработает после публикации этой версии сайта.'}
+ exportDialog.showModal();
+}
+$('download').onclick=()=>openExport('download');$('share').onclick=()=>openExport('share');$('export-close').onclick=()=>{if(!exportBusy)exportDialog.close()};
+exportDialog.addEventListener('cancel',e=>{if(exportBusy)e.preventDefault()});
+$('export-confirm').onclick=async()=>{
+ if(exportBusy)return;
+ if(exportMode==='share'){const input=$('share-link');try{await navigator.clipboard.writeText(input.value);$('export-message').textContent='Ссылка скопирована.'}catch{input.focus();input.select();$('export-message').textContent='Скопируй выделенную ссылку.'}return}
+ if(!exportAutomatic&&!ids.some(id=>audible(exportSnapshot,id)&&exportSnapshot.tracks[id].volume>0&&(id==='drums'?drums.some(k=>exportSnapshot.tracks[id].kit[k].some(Boolean)):exportSnapshot.tracks[id].steps.some(x=>x.on)))){$('export-message').textContent='Добавь хотя бы одну звучащую партию.';return}
+ exportBusy=true;$('export-confirm').disabled=true;$('export-close').disabled=true;$('export-message').textContent='Подготовка аудиофайла…';
+ try{const blob=await renderMixWav(exportSnapshot,Number($('export-bars').value),exportAutomatic);const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='BRICKTONICA-'+(exportAutomatic?'autobuild':exportSnapshot.preset)+'.wav';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);$('export-message').textContent='Аудиофайл готов.'}catch(e){console.error(e);$('export-message').textContent='Не удалось сохранить звук: '+e.message}finally{exportBusy=false;$('export-confirm').disabled=false;$('export-close').disabled=false}
+};
 $('auto-manual').onclick=()=>endAuto();
 $('play').addEventListener('click',play);$('pause').addEventListener('click',pause);$('stop').addEventListener('click',stop);
 function adjustTempo(delta){state.bpm=Math.min(160,Math.max(60,state.bpm+delta));$('bpm').value=state.bpm;change()}
@@ -172,4 +194,5 @@ guide=createGuide({
  apply(target,step){applyRecipeStep(state,target,step);if(step.kind==='track')expanded.add(step.track);change();render()},
  play,auto:startAuto
 });
+if(incoming?.automatic){auto={target:incoming.state,token:++autoSerial,lastBar:null};state=arrangementAt(auto.target,0).state;render();$('auto-panel').hidden=false;$('auto-name').textContent='Автосборка';$('auto-section').textContent='Вступление'}
 guide.startOnEntry();frame();

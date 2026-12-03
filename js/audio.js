@@ -13,6 +13,10 @@ export class Engine{
   if(T){await T.start();this.tone=T;this.ctx=T.getContext().rawContext}
   else this.ctx=new (window.AudioContext||window.webkitAudioContext)();
   await this.ctx.resume();
+  this.buildGraph();
+  if(this.tone)this.event=this.tone.Transport.scheduleRepeat(t=>this.tick(t),'8n');
+ }
+ buildGraph(){
   const c=this.ctx;
   this.bus=c.createGain();this.channels={};
   for(const id of ids){const gain=c.createGain(),filter=c.createBiquadFilter();filter.type='lowpass';filter.frequency.value=18000;gain.connect(filter).connect(this.bus);this.channels[id]={gain,filter}}
@@ -30,7 +34,6 @@ export class Engine{
   this.analyser=c.createAnalyser();this.analyser.fftSize=512;this.master.connect(this.limiter).connect(this.analyser).connect(c.destination);this.samples=new Float32Array(512);
   this.noise=c.createBuffer(1,c.sampleRate,c.sampleRate);const data=this.noise.getChannelData(0);for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
   this.update();
-  if(this.tone)this.event=this.tone.Transport.scheduleRepeat(t=>this.tick(t),'8n');
  }
  ramp(p,v,time=this.ctx.currentTime,smoothing=.025){p.cancelScheduledValues(time);p.setTargetAtTime(v,time,smoothing)}
  update(s=this.state(),time=this.ctx?.currentTime,smoothing=.025){

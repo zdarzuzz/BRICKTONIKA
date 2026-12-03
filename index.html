@@ -8,7 +8,7 @@
 </head>
 <body>
 <main class="workstation">
-<header><h1>BRICKTONICA<span>.</span></h1><div class="header-tools"><button id="instructions" class="instruction-button">Инструкции</button><span id="status" class="sr-only" role="status"></span><span id="clock" class="sr-only" aria-hidden="true"></span></div></header>
+<header><h1>BRICKTONICA<span>.</span></h1><div class="header-tools"><div class="header-actions"><button id="download">Скачать ↓</button><button id="share">Поделиться ↗</button><button id="instructions" class="instruction-button">Инструкции</button></div><span id="status" class="sr-only" role="status"></span><span id="clock" class="sr-only" aria-hidden="true"></span></div></header>
 <section class="master panel" aria-label="Главные настройки">
 <div class="transport"><button id="play" class="primary">▶ ПУСК</button><button id="pause">Ⅱ ПАУЗА</button><button id="stop">■ СТОП</button></div>
 <div class="tempo"><label for="bpm">ТЕМП</label><div class="tempo-stepper"><button id="bpmDown" aria-label="Уменьшить темп">−</button><input id="bpm" type="number" min="60" max="160" value="108" aria-label="Темп в ударах в минуту"><button id="bpmUp" aria-label="Увеличить темп">+</button></div></div>
@@ -28,6 +28,13 @@
 <div class="section-heading"><h2>ЭФФЕКТЫ</h2></div>
 <section id="effects" class="effects"></section>
 </main>
+<dialog id="export-dialog" class="instruction-menu export-dialog" aria-labelledby="export-title">
+ <div class="instruction-heading"><h2 id="export-title">Скачать мелодию</h2><button id="export-close" aria-label="Закрыть">×</button></div>
+ <p id="export-description"></p>
+ <label id="export-length">Длительность <select id="export-bars"><option value="4">4 такта</option><option value="8" selected>8 тактов</option><option value="16">16 тактов</option></select></label>
+ <input id="share-link" type="url" readonly aria-label="Ссылка на композицию" hidden>
+ <button id="export-confirm">Скачать WAV</button><p id="export-message" role="status"></p>
+</dialog>
 <dialog id="instruction-menu" class="instruction-menu" aria-labelledby="instruction-title">
  <div class="instruction-heading"><h2 id="instruction-title">Инструкции</h2><button id="close-instructions" aria-label="Закрыть">×</button></div>
  <button id="restart-tour" class="tour-option"><strong>Как пользоваться синтезатором →</strong></button>

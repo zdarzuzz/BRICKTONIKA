@@ -22,3 +22,9 @@ The visual design deliberately omits LEGO decoration. Effects are master inserts
 ## Automatic assembly
 
 Each recipe now offers manual assembly or automatic performance. The automatic version builds eight sound layers across sixteen bars, reaches a climax, moves through a varied bridge, returns and fades into the next loop. Volume and effect parameters use eased interpolation, synchronized to the audio scheduler. The active track is highlighted. Pausing retains the arrangement's position; switching to manual or editing a musical control ends automation while keeping the current pattern.
+
+## Download and sharing
+
+- «Скачать» renders the current mix using the same audio engine in an independent OfflineAudioContext. Choose 4, 8 or 16 bars; automatic assembly exports its entire 16-bar story. Stereo 44.1 kHz, PCM 16-bit WAV, plus a three-second effect tail.
+- «Поделиться» creates a versioned URL fragment containing editable notes, rhythms, instrument controls, mute/solo, harmony, effects and automatic-assembly mode. Opening the URL restores the mix without autoplay. No account or server is required. Deploy the new version to GitHub Pages for externally usable links.
+- `js/export.js` owns validated serialization, WAV encoding and offline rendering; unit tests cover these paths using a structural Web Audio double.
